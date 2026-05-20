@@ -35,6 +35,8 @@ type ClaimedItem = {
   sizeBytes: number
   folderId: string | null
   finalFilename: string | null
+  finalPath: string | null   // populated after first move; source for repeat moves (rename/refile/trash/restore)
+  deletedAt: string | null   // ISO timestamp when soft-deleted; routes the move to _trash
   attempts: number
   // Only present when stage === 'embed' (server strips it otherwise).
   extractedText?: string | null
@@ -144,55 +146,95 @@ async function classifyItem(item: ClaimedItem): Promise<'worked' | 'error'> {
 }
 
 async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
-  if (!item.folderId) {
-    console.error(`[move] item ${item.id} has no folderId; cannot move`)
+  // folderId is required for non-trash moves. Deleted items keep folderId
+  // as the restore breadcrumb but route to _trash below, so the guard only
+  // fires when both folderId is null AND deletedAt is null.
+  if (!item.folderId && !item.deletedAt) {
+    console.error(`[move] item ${item.id} has no folderId and is not trashed; cannot move`)
     return 'error'
   }
 
-  // Re-hash to detect source-changed
-  try {
-    await access(item.sourcePath, fsConstantsNS.constants.R_OK)
-  } catch {
-    await apiFetch(`/api/items/${item.id}/move-failed`, {
-      method: 'POST',
-      json: { reason: 'source missing at move time', kind: 'source_missing' },
-    })
-    return 'worked'
-  }
-  const currentHash = await sha256File(item.sourcePath).catch(() => null)
-  if (currentHash !== item.sha256) {
-    await apiFetch(`/api/items/${item.id}/move-failed`, {
-      method: 'POST',
-      json: { reason: 'sha256 mismatch at move time', kind: 'source_changed' },
-    })
-    return 'worked'
-  }
+  // Source: prefer finalPath when present (post-filing operation — rename,
+  // refile, trash, or restore). Fall back to sourcePath for first-time moves
+  // from Downloads. Integrity check only applies to first-time moves; once
+  // a file is in our archive, we own it and trust ourselves. Without this
+  // skip, refile/rename/trash/restore would fail because sourcePath no
+  // longer exists after the first move.
+  const fromPath = item.finalPath ?? item.sourcePath
+  const isFirstTimeMove = item.finalPath === null
 
-  // Resolve destination via the cached folder tree
-  const taxonomy = await fetchTaxonomy()
-  const target = taxonomy.folders.find((f) => f.id === item.folderId)
-  if (!target) {
-    await apiFetch(`/api/items/${item.id}/move-failed`, {
-      method: 'POST',
-      json: { reason: `folderId ${item.folderId} not in current taxonomy`, kind: 'move_failed' },
-    })
-    return 'worked'
+  if (isFirstTimeMove) {
+    try {
+      await access(item.sourcePath, fsConstantsNS.constants.R_OK)
+    } catch {
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: 'source missing at move time', kind: 'source_missing' },
+      })
+      return 'worked'
+    }
+    const currentHash = await sha256File(item.sourcePath).catch(() => null)
+    if (currentHash !== item.sha256) {
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: 'sha256 mismatch at move time', kind: 'source_changed' },
+      })
+      return 'worked'
+    }
+  } else {
+    // Repeat move from the archive. The file should be at fromPath; if it's
+    // not, something external moved or deleted it (Finder, iCloud, etc).
+    try {
+      await access(fromPath, fsConstantsNS.constants.R_OK)
+    } catch {
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: `archive source missing at ${fromPath}`, kind: 'source_missing' },
+      })
+      return 'worked'
+    }
   }
 
   const archiveRoot = resolveArchiveRoot()
-  // target.path is "/Finance/Taxes/2025" — strip leading slash and split.
-  const folderDir = join(archiveRoot, ...target.path.replace(/^\/+/, '').split('/'))
-  // Use the user-confirmed finalFilename + the original extension. Fall back to
-  // the source basename if finalFilename is null (legacy rows pre-v2 or any
-  // route that forgot to persist it).
-  const srcBase = basename(item.sourcePath)
-  const ext = extname(srcBase)  // includes leading dot, lowercased upstream of comparisons
-  const destBase = item.finalFilename ? item.finalFilename + ext : srcBase
-  const finalPath = join(folderDir, destBase)
+  const ext = extname(fromPath)  // extension comes from the actual source file
 
-  await mkdir(folderDir, { recursive: true })
+  // Trash branch must run BEFORE the folder lookup. A deleted item keeps its
+  // folderId (breadcrumb for restore), but its destination on disk is _trash,
+  // not the cached folder. Without this ordering the folder-not-found branch
+  // could fire for valid trash-bound moves.
+  let targetDir: string
+  let targetName: string
 
-  // Idempotent mv: if destination already exists with matching sha256, skip mv
+  if (item.deletedAt) {
+    targetDir = join(archiveRoot, '_trash')
+    // Id-prefix the trash filename to dodge collisions across folders.
+    const base = item.finalFilename ?? basename(fromPath, ext)
+    targetName = `${item.id}-${base}${ext}`
+  } else {
+    const taxonomy = await fetchTaxonomy()
+    const target = taxonomy.folders.find((f) => f.id === item.folderId)
+    if (!target) {
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: `folderId ${item.folderId} not in current taxonomy`, kind: 'move_failed' },
+      })
+      return 'worked'
+    }
+    // target.path is "/Finance/Taxes/2025" — strip leading slash and split.
+    targetDir = join(archiveRoot, ...target.path.replace(/^\/+/, '').split('/'))
+    // Use the user-confirmed finalFilename + the source extension. Fall back
+    // to the source basename if finalFilename is null (legacy rows or routes
+    // that forgot to persist it).
+    targetName = item.finalFilename
+      ? item.finalFilename + ext
+      : basename(fromPath)
+  }
+
+  const finalPath = join(targetDir, targetName)
+  await mkdir(targetDir, { recursive: true })
+
+  // Idempotent: if destination already exists with matching sha256, skip the
+  // physical mv and just ack. Common after a worker crash mid-move + retry.
   let destExists = false
   try {
     await access(finalPath, fsConstantsNS.constants.R_OK)
@@ -201,7 +243,6 @@ async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
   if (destExists) {
     const destHash = await sha256File(finalPath).catch(() => null)
     if (destHash === item.sha256) {
-      // Already moved; just acknowledge
       const ack = await apiFetch(`/api/items/${item.id}/moved`, {
         method: 'POST',
         json: { finalPath },
@@ -221,8 +262,24 @@ async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
     return 'worked'
   }
 
+  // Idempotent: if fromPath equals finalPath (e.g. rename with same name
+  // somehow lands here, or repeat trash → trash), skip the rename.
+  if (fromPath === finalPath) {
+    const ack = await apiFetch(`/api/items/${item.id}/moved`, {
+      method: 'POST',
+      json: { finalPath },
+    })
+    if (!ack.ok) {
+      const t = await ack.text().catch(() => '')
+      console.error(`[move] ack ${ack.status}: ${t.slice(0, 200)}`)
+      return 'error'
+    }
+    console.log(`[move] ${item.id} idempotent (no-op rename)`)
+    return 'worked'
+  }
+
   try {
-    await rename(item.sourcePath, finalPath)
+    await rename(fromPath, finalPath)
   } catch (e) {
     const reason = (e as NodeJS.ErrnoException).code || 'rename failed'
     await apiFetch(`/api/items/${item.id}/move-failed`, {

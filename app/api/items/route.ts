@@ -35,9 +35,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ item }, { status: 200 })
     } catch (e) {
       if ((e as { code?: string }).code === 'P2002') {
+        // sha256 unique conflict — return enough state for the CLI / UI to offer
+        // a restore flow when the existing row is soft-deleted (Item.sha256 stays
+        // globally unique through soft-delete, so dropping the same file twice
+        // blocks re-ingest until the user restores or hard-deletes the original).
         const existing = await prisma.item.findUnique({
           where: { sha256: body.sha256 },
-          select: { id: true, status: true },
+          select: { id: true, status: true, deletedAt: true, finalFilename: true },
         })
         return NextResponse.json({ error: 'duplicate', item: existing }, { status: 409 })
       }

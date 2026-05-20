@@ -32,6 +32,10 @@ export async function getFolderTree(): Promise<FolderTreeEntry[]> {
  * over the Neon HTTP transport (one statement, no transaction needed).
  */
 export async function getSampleFilenames(): Promise<Record<string, string>> {
+  // Excludes soft-deleted items so the classifier doesn't see filenames the
+  // user threw away. DISTINCT ON + ORDER BY capturedAt DESC means renaming
+  // an OLD item won't promote it — the newest captured item per top-level
+  // folder still wins.
   const rows = await prisma.$queryRaw<Array<{ top_level: string; final_filename: string }>>`
     SELECT DISTINCT ON (split_part(f."path", '/', 2))
       '/' || split_part(f."path", '/', 2) AS top_level,
@@ -40,6 +44,7 @@ export async function getSampleFilenames(): Promise<Record<string, string>> {
     JOIN "Folder" f ON f.id = i."folderId"
     WHERE i."finalFilename" IS NOT NULL
       AND i.status = 'filed'
+      AND i."deletedAt" IS NULL
     ORDER BY split_part(f."path", '/', 2), i."capturedAt" DESC
   `
   const out: Record<string, string> = {}

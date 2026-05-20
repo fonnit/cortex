@@ -71,6 +71,14 @@ export async function POST(req: Request) {
 
     // 2. + 3. Vector similarity over ItemChunk + join with Item/Folder for
     //         citation metadata. Single $queryRaw on the HTTP transport.
+    //
+    // Filters:
+    //   - i."deletedAt" IS NULL — exclude soft-deleted items (the audit screen
+    //     can soft-delete a filed item; chunks survive deletion so the row stays
+    //     queryable in principle, but /ask must not cite it).
+    //   - i.status = 'filed' — only cite items the user has approved. Without
+    //     this, chunks from pending_review or approved_pending_move items leak
+    //     into citations because embed runs on those statuses too.
     const hits = await prisma.$queryRaw<ChunkHit[]>`
       SELECT
         c.id                          AS "chunkId",
@@ -86,6 +94,8 @@ export async function POST(req: Request) {
       FROM "ItemChunk" c
       JOIN "Item" i ON i.id = c."itemId"
       LEFT JOIN "Folder" f ON f.id = i."folderId"
+      WHERE i."deletedAt" IS NULL
+        AND i.status = 'filed'::"ItemStatus"
       ORDER BY c.embedding <=> ${qLiteral}::halfvec
       LIMIT ${TOP_K}
     `
@@ -163,11 +173,16 @@ export async function POST(req: Request) {
     }
 
     // Resolve citationChunkIds back to retrieved hits. Ignore hallucinated IDs.
+    // chunkId + ord are included so the /manage Item detail modal (opened by
+    // clicking a citation pill) can show "from chunk N" context and link back
+    // to the specific chunk in the document.
     const hitById = new Map(hits.map((h) => [h.chunkId, h]))
     const citations = parsed.citationChunkIds
       .map((cid) => hitById.get(cid))
       .filter((h): h is ChunkHit => !!h)
       .map((h) => ({
+        chunkId: h.chunkId,
+        ord: h.ord,
         itemId: h.itemId,
         status: h.itemStatus,
         finalPath: h.finalPath,
