@@ -8,9 +8,11 @@ A personal AI-native information system that captures everything Daniel receives
 
 Manual `cortex add <file>` → Mac worker extracts text (Vision OCR for images and scan-only PDFs, pdf-parse for PDFs with a text layer, mammoth for DOCX) → Haiku classify (text-mode only) returns `{proposals, suggestedFilename}` → human reviews in `/triage`, edits filename if desired, approves → worker moves the file into `~/Documents/CortexArchive/<folder>/<finalFilename>.<ext>` (iCloud-synced) → embed loop chunks the extracted text and writes `ItemChunk` halfvec(512) rows → `/ask` retrieves top-k by similarity and synthesizes an answer with citations.
 
+After filing, `/manage` surfaces every filed item (recency-sorted) so the user can rename, refile, soft-delete (`/trash`), or restore. Each correction reuses the existing move pipeline (status flips back to `approved_pending_move`; the worker claims it and moves the file on disk). Soft-deleted items are excluded from `/ask` retrieval and `getSampleFilenames`. Citations in `/ask` are clickable: they open the same Item detail modal used in `/manage`, with the citation snippet + chunk ord as context.
+
 **Out of scope:** Gmail ingest, Drive blob store, chokidar watcher, MCP server, ItemFact / structured extraction, Langfuse / observability.
 
-Design docs live at `~/.gstack/projects/fonnit-cortex/` — the most recent (`dfonnegrag-main-design-20260515-010949.md`) is the v2 spec.
+Design docs live at `~/.gstack/projects/fonnit-cortex/` — `dfonnegrag-main-design-20260520-000112.md` is the /manage design (current), `dfonnegrag-main-design-20260515-010949.md` is the v2 RAG spec.
 
 ## Constraints
 
@@ -54,8 +56,13 @@ These were earned the hard way in recent commits. Don't regress them.
 - **All worker DB access goes through API routes.** No DATABASE_URL on the worker. Worker reads taxonomy via `GET /api/taxonomy` (ETag-cached, returns folders + sampleFilenames), claims items via `POST /api/items/claim` (server-side SELECT FOR UPDATE SKIP LOCKED + UPDATE returning, per-stage lease columns), posts classification via `POST /api/items/[id]/classification`, posts file-move completion via `POST /api/items/[id]/moved`, posts chunks via `POST /api/items/[id]/chunks`.
 - **Three concurrent worker loops, not lockstep.** `agent/src/worker.ts` runs `classification`, `move`, and `embed` via `Promise.all([runLoop('classification'), runLoop('move'), runLoop('embed')])`. Per-stage lease columns prevent racing on the same Item: classify+move share `leasedAt`/`attempts` (sequential per-item lifecycle), embed has its own `chunkLeasedAt`/`chunkAttempts`.
 - **Middleware route matchers must list every worker route.** `middleware.ts` enumerates worker routes via `createRouteMatcher`. Anything not listed defaults to user-session-protect and returns the sign-in HTML to a Bearer-only worker request. When adding a new worker endpoint, update both the route file AND the matcher.
-- **Status transitions through `lib/transition-item.ts`.** Mutation routes (move, reject) share one helper that runs `$transaction → check allowed-from-state → write Decision row → update Item`. Approve and create-folder have their own transactions because they walk new folder paths via `ensureFolderPath`.
-- **Filename handling.** Haiku returns `suggestedFilename` (lowercase-kebab, no extension). Server-side, mutation routes sanitize via `lib/final-filename.ts` (strip extension, allowlist, length cap). Worker reappends `extname(sourcePath)` on move.
+- **Status transitions through `lib/transition-item.ts`.** Mutation routes (move, reject, rename, refile) share one helper that runs `$transaction → updateMany(where: {id, status ∈ allowedFrom}) → write Decision row → return updated row`. The `updateMany` predicate is the actual race protection — the earlier `findUnique` + `update(where: id)` pattern allowed two concurrent calls to both pass the status check before either UPDATE landed. `trash` and `restore` own their own `$transaction` (same updateMany pattern, plus a `deletedAt` predicate) because their preconditions don't fit the helper's status-only guard. Approve and create-folder have their own transactions because they walk new folder paths via `ensureFolderPath`.
+- **Filename handling.** Haiku returns `suggestedFilename` (lowercase-kebab, no extension). Server-side, mutation routes sanitize via `lib/final-filename.ts` (strip extension, allowlist, length cap). Worker reappends `extname(sourcePath)` on first-time moves and `extname(finalPath)` on repeat moves (rename/refile/trash/restore).
+- **Worker integrity check only runs on first-time moves.** `agent/src/worker.ts:moveItem` skips the `access(sourcePath) + sha256File(sourcePath)` check when `Item.finalPath` is set. Post-filing operations (rename/refile/trash/restore) all preserve `finalPath` and re-enter `approved_pending_move`; the worker reads `finalPath` as the source and trusts the archive. Running the integrity check against a file we already moved would always fail (the Downloads location is gone) and brick every post-filing operation. The integrity check still runs for first-time moves where `finalPath` is null.
+- **Mutations preserve `Item.finalPath`.** The four `/manage` mutation routes (`rename`, `refile`, `trash`, `restore`) set `leasedAt=null, attempts=0` and flip `status=approved_pending_move` but DO NOT clear `finalPath`. The worker uses it as the source path; `/api/items/[id]/moved` overwrites it after the next worker move completes.
+- **Filename collision check is case-insensitive + extension-aware.** macOS HFS+/APFS treats `Invoice.pdf` and `invoice.pdf` as the same file. `lib/collision-check.ts:checkFilenameCollision` fetches candidate rows (`WHERE folderId=? AND deletedAt IS NULL AND id != self`) and compares `(lower(finalFilename), lower(extname))` in TypeScript. Same-name-different-extension (`invoice.pdf` vs `invoice.jpg`) is NOT a collision. Restore runs the same check as a pre-flight before clearing `deletedAt` — another item may have taken the freed-up filename while the original was trashed.
+- **Two `delete`-shaped routes coexist.** `POST /api/items/[id]/delete` is the Failed-tab HARD delete (statuses: `unsupported_type`, `source_missing`, `source_changed`, `rejected`; cascades Decisions + ItemChunks via FK). `POST /api/items/[id]/trash` is the `/manage` SOFT delete (status: `filed`; sets `deletedAt=now()`, writes `Decision(action='delete_record')`, worker moves the file to `~/Documents/CortexArchive/_trash/<id>-<filename>.<ext>`). Restoring is `/restore`. The naming is the way it is so the Failed-tab UX wasn't silently broken by the new feature.
+- **`/ask` clamps to `status='filed' AND deletedAt IS NULL`.** Without the `status='filed'` predicate, /ask would cite items in `pending_review` or `approved_pending_move` (embed runs on all three statuses). The clamp matches the "curated archive" mental model — only items the user has approved get cited.
 
 ## File layout
 
@@ -71,17 +78,25 @@ These were earned the hard way in recent commits. Don't regress them.
   macos-bin/                                 # Swift Vision OCR binary (built once via npm run build:ocr)
   launchd/com.cortex.daemon.plist            # launchd service file
 /app
-  /(app)/triage/page.tsx                     # triage UI
+  /(app)/triage/page.tsx                     # triage UI (pending_review queue)
+  /(app)/manage/page.tsx                     # /manage UI (filed items list + Trash tab)
   /(app)/ask/page.tsx                        # Q&A UI
-  /api/items/route.ts                        # POST: enqueue from CLI
+  /api/items/route.ts                        # POST: enqueue from CLI. 409 dup returns deletedAt + finalFilename.
   /api/items/claim/route.ts                  # POST: worker claim (per-stage SELECT FOR UPDATE SKIP LOCKED)
+  /api/items/filed/route.ts                  # GET: paginated list for /manage (no preview; ?trash=1 flips)
+  /api/items/[id]/route.ts                   # GET: full Item + decisions[] + folder; powers the modal
   /api/items/[id]/classification/route.ts    # POST: worker posts classify result + extractedText
   /api/items/[id]/chunks/route.ts            # POST: worker posts ItemChunk halfvec batch
   /api/items/[id]/moved/route.ts             # POST: worker reports file moved
   /api/items/[id]/approve/route.ts           # POST: triage approve (Clerk session)
-  /api/items/[id]/move/route.ts              # POST: triage move
+  /api/items/[id]/move/route.ts              # POST: triage move from pending_review
   /api/items/[id]/reject/route.ts            # POST: triage reject
   /api/items/[id]/create-folder/route.ts     # POST: triage create+file (supports nested paths via ensureFolderPath)
+  /api/items/[id]/delete/route.ts            # POST: HARD delete (Failed-tab statuses only — NOT for filed items)
+  /api/items/[id]/rename/route.ts            # POST: in-place rename of a filed item (via transitionItem)
+  /api/items/[id]/refile/route.ts            # POST: change folder ± rename of a filed item (via transitionItem)
+  /api/items/[id]/trash/route.ts             # POST: SOFT delete of a filed item (own $transaction)
+  /api/items/[id]/restore/route.ts           # POST: undo soft-delete; runs collision pre-flight
   /api/taxonomy/route.ts                     # GET: folders + sampleFilenames (ETag-cached)
   /api/ask/route.ts                          # POST: question embed → pgvector top-k → Haiku synthesize → citations
 /lib
@@ -90,16 +105,18 @@ These were earned the hard way in recent commits. Don't regress them.
   taxonomy.ts                                # getFolderTree + getSampleFilenames + computeFolderPath
   folder-path.ts                             # ensureFolderPath (walks + creates ancestors)
   final-filename.ts                          # FinalFilenameSchema (extension strip + allowlist)
-  transition-item.ts                         # shared mutation helper
+  transition-item.ts                         # shared mutation helper (updateMany pattern; race-protected)
+  collision-check.ts                         # case-insensitive + ext-aware filename collision check
   require-auth.ts                            # Clerk user vs machine identity helper
 /prisma
-  schema.prisma
+  schema.prisma                              # Item.deletedAt added; DecisionAction has rename + restore
   seed.ts                                    # reads taxonomy-v5.json → Folder rows
   seeds/taxonomy-v5.json                     # 6-folder cold seed
 /components
   /triage                                    # TriageView, FolderCombobox, SourceBadge
-  /ask                                       # AskView
-/__tests__                                   # Jest + docker-compose.local.yml for integration
+  /manage                                    # ManageView, ItemDetailModal (also used from /ask)
+  /ask                                       # AskView (citation pills open ItemDetailModal)
+/__tests__                                   # Jest unit tests + docker-compose.local.yml for integration
 ```
 
 ## Skill routing
