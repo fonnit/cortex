@@ -2,12 +2,12 @@
 
 // /ask — natural-language Q&A over the filed archive.
 // Single textbox, blocking POST to /api/ask, answer card + citation pills.
-// Citation pills are clickable: open the shared ItemDetailModal so the user
-// can rename / refile / trash a misfiled item without leaving /ask.
+// Click a citation pill to expand it inline: shows the snippet that fed the
+// answer plus the full disk path (mono, copyable). No modal — the source of
+// truth is the file on disk; you Cmd-C the path and open it locally.
 
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { ItemDetailModal, type CitationContext } from '@/components/manage/ItemDetailModal'
 
 type Citation = {
   chunkId: string
@@ -40,7 +40,8 @@ async function askApi(question: string): Promise<AskResponse> {
 export function AskView() {
   const [draft, setDraft] = useState('')
   const [lastQuestion, setLastQuestion] = useState<string | null>(null)
-  const [openItem, setOpenItem] = useState<{ itemId: string; citation: CitationContext } | null>(null)
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
   const ask = useMutation({
     mutationFn: askApi,
@@ -50,8 +51,19 @@ export function AskView() {
     const q = draft.trim()
     if (!q || ask.isPending) return
     setLastQuestion(q)
-    setOpenItem(null)
+    setExpandedKey(null)
     ask.mutate(q)
+  }
+
+  const copyPath = async (key: string, path: string) => {
+    try {
+      await navigator.clipboard.writeText(path)
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1500)
+    } catch {
+      // Clipboard may be unavailable (insecure context, permissions). User can
+      // still select the path manually — it's rendered as plain text.
+    }
   }
 
   return (
@@ -84,7 +96,7 @@ export function AskView() {
 
       {ask.isError && (
         <div className="cx-answer">
-          <div className="cx-axis-status" style={{ color: '#c33' }}>
+          <div className="cx-axis-status" style={{ color: 'var(--cx-bad)' }}>
             {(ask.error as Error).message.slice(0, 200)}
           </div>
         </div>
@@ -113,24 +125,37 @@ export function AskView() {
               <ul className="cx-citation-list">
                 {ask.data.citations.map((c, idx) => {
                   const key = `${c.itemId}-${idx}`
+                  const open = expandedKey === key
                   const label = c.finalFilename ?? '(unnamed)'
                   const location = c.folderPath ?? '(unfiled)'
+                  const path = c.finalPath ?? '(no path on disk)'
                   return (
                     <li key={key} className="cx-citation">
                       <button
-                        className="cx-citation-pill"
-                        onClick={() =>
-                          setOpenItem({
-                            itemId: c.itemId,
-                            citation: { chunkId: c.chunkId, ord: c.ord, snippet: c.snippet },
-                          })
-                        }
-                        title="Click to view full item and edit"
+                        className={'cx-citation-pill' + (open ? ' is-open' : '')}
+                        onClick={() => setExpandedKey(open ? null : key)}
                       >
                         <span className="cx-mono">{label}</span>
                         <span className="cx-mono cx-muted">{location}</span>
                         <span className="cx-mono cx-muted">d={c.distance.toFixed(3)}</span>
                       </button>
+                      {open && (
+                        <div className="cx-citation-detail">
+                          <pre className="cx-citation-snippet">{c.snippet}</pre>
+                          <div className="cx-citation-path">
+                            <span className="cx-axis-name">Path</span>
+                            <code className="cx-mono">{path}</code>
+                            {c.finalPath && (
+                              <button
+                                className="cx-action cx-action-ghost cx-action-sm"
+                                onClick={() => copyPath(key, path)}
+                              >
+                                {copiedKey === key ? 'copied' : 'Copy path'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </li>
                   )
                 })}
@@ -151,14 +176,6 @@ export function AskView() {
           <div className="cx-empty-title">Ask anything about your filed documents.</div>
           <div>Try <span className="cx-mono">what&apos;s my passport number?</span> or <span className="cx-mono">when does my residence permit expire?</span></div>
         </div>
-      )}
-
-      {openItem && (
-        <ItemDetailModal
-          itemId={openItem.itemId}
-          citationContext={openItem.citation}
-          onClose={() => setOpenItem(null)}
-        />
       )}
     </div>
   )
