@@ -1,20 +1,9 @@
-import Link from 'next/link'
-import { ManageView } from '@/components/manage/ManageView'
+import { redirect } from 'next/navigation'
+
+// /manage was the original home for filed-item audit. It's now a tab inside
+// /triage so the operator never leaves a single page. Redirect for any
+// bookmarks, /ask citation links, or external pointers.
 
 export default function ManagePage() {
-  return (
-    <div>
-      <header className="cx-topbar">
-        <div>
-          <div className="cx-topbar-eyebrow">Cortex / Manage</div>
-          <div className="cx-topbar-sub">Filed items, most recent first. Click a row to edit.</div>
-        </div>
-        <div className="cx-topbar-right">
-          <Link className="cx-action cx-action-ghost" href="/triage">Triage →</Link>
-          <Link className="cx-action cx-action-ghost" href="/ask">Ask →</Link>
-        </div>
-      </header>
-      <ManageView />
-    </div>
-  )
+  redirect('/triage?tab=filed')
 }

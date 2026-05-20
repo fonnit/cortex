@@ -243,7 +243,7 @@ export function ItemDetailModal({ itemId, onClose, citationContext }: Props) {
 
         {isLoading && <div className="cx-card-sub cx-muted">Loading…</div>}
         {item.isError && (
-          <div className="cx-axis-status" style={{ color: '#c33' }}>
+          <div className="cx-axis-status" style={{ color: 'var(--cx-bad)' }}>
             Failed to load: {(item.error as Error).message.slice(0, 200)}
           </div>
         )}
@@ -251,17 +251,22 @@ export function ItemDetailModal({ itemId, onClose, citationContext }: Props) {
         {d && (
           <>
             <div className="cx-modal-header">
-              <div className="cx-modal-filename cx-mono">
+              <div className="cx-modal-filename">
                 {d.finalFilename ?? d.suggestedFilename ?? '(unnamed)'}
               </div>
-              <div className="cx-modal-folder cx-mono cx-muted">
+              <div className="cx-modal-folder">
                 {d.folder?.path ?? '(unfiled)'}
-                {isTrashed && <span style={{ marginLeft: 8, color: '#c33' }}>· trashed</span>}
+                {isTrashed && <span style={{ marginLeft: 8, color: 'var(--cx-bad)' }}>· trashed</span>}
               </div>
-              <div className="cx-card-sub cx-muted" style={{ marginTop: 4 }}>
-                {d.classifiedAt ? new Date(d.classifiedAt).toLocaleString() : '(unclassified)'}
+              <div className="cx-card-sub cx-muted" style={{ marginTop: 6 }}>
+                <span className="cx-mono">
+                  {d.classifiedAt ? new Date(d.classifiedAt).toLocaleString() : '(unclassified)'}
+                </span>
                 {typeof d.confidence === 'number' && (
-                  <span style={{ marginLeft: 12 }}>confidence {d.confidence.toFixed(2)}</span>
+                  <>
+                    <span className="cx-meta-sep">·</span>
+                    <span className="cx-mono">confidence {d.confidence.toFixed(2)}</span>
+                  </>
                 )}
               </div>
             </div>
@@ -278,7 +283,7 @@ export function ItemDetailModal({ itemId, onClose, citationContext }: Props) {
             {actionError && (
               <div
                 className="cx-axis-status"
-                style={{ color: '#c33', margin: '12px 0' }}
+                style={{ color: 'var(--cx-bad)', margin: '12px 0' }}
               >
                 {actionError}
               </div>
@@ -332,7 +337,7 @@ export function ItemDetailModal({ itemId, onClose, citationContext }: Props) {
                       className="cx-action cx-action-ghost"
                       onClick={() => trash.mutate()}
                       disabled={trash.isPending}
-                      style={{ color: '#c33' }}
+                      style={{ color: 'var(--cx-bad)' }}
                     >
                       {trash.isPending ? 'trashing…' : 'Trash'}
                     </button>

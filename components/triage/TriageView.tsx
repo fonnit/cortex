@@ -1,7 +1,11 @@
 'use client'
 
-// v1 TriageView — pending_review queue with top-proposal CTA + ranked
-// quick-pick (ranks 2-5) + folder picker + create-folder modal + Failed tab.
+// TriageView — single page, four tabs: Pending (pending_review queue with
+// triage actions), Failed (move/classify failures), Filed (filed items
+// audit + edit), Trash (soft-deleted items + restore). All tabs share the
+// same card chrome (cx-qlist > cx-card) and the same tab-button pattern
+// (cx-action-primary for active, cx-action-ghost for inactive). Pending +
+// Failed share /api/triage; Filed + Trash use /api/items/filed (?trash=1).
 
 import { useState, useMemo, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -47,6 +51,43 @@ type TriageResponse = {
   failed: FailedItem[]
   folders: FolderRow[]
   folderById: Record<string, FolderRow>
+}
+
+type FiledItem = {
+  id: string
+  sourcePath: string
+  finalPath: string | null
+  finalFilename: string | null
+  suggestedFilename: string | null
+  folderId: string | null
+  folder: { id: string; name: string; path: string } | null
+  classifiedAt: string | null
+  capturedAt: string
+  confidence: number | null
+  deletedAt: string | null
+  mimeType: string | null
+  extractionKind: ExtractionKind | null
+  extractedCharCount: number | null
+}
+
+type FiledResponse = {
+  items: FiledItem[]
+  nextCursor: string | null
+}
+
+type Decision = {
+  id: string
+  action: string
+  fromFolder: { path: string } | null
+  toFolder: { path: string } | null
+  folderCreated: { path: string } | null
+  rationale: string | null
+  createdAt: string
+}
+
+type FiledItemDetail = FiledItem & {
+  extractedText: string | null
+  decisions: Decision[]
 }
 
 const STATUS_LABEL: Record<FailedItem['status'], string> = {
@@ -121,9 +162,11 @@ function resolveCreatePath(
   return '/' + cleaned
 }
 
-export function TriageView() {
+type Tab = 'pending' | 'failed' | 'filed' | 'trash'
+
+export function TriageView({ initialTab = 'pending' }: { initialTab?: Tab } = {}) {
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<'pending' | 'failed'>('pending')
+  const [tab, setTab] = useState<Tab>(initialTab)
   const [pickerOpenFor, setPickerOpenFor] = useState<string | null>(null)
   const [createOpenFor, setCreateOpenFor] = useState<string | null>(null)
   const [createName, setCreateName] = useState('')
@@ -133,8 +176,14 @@ export function TriageView() {
   const [filenameDrafts, setFilenameDrafts] = useState<Record<string, string>>({})
   // Per-item folder selection. Keyed by Item.id. Absent = default to rank 1.
   const [folderChoices, setFolderChoices] = useState<Record<string, FolderChoice>>({})
+  // Which filed/trashed item is currently expanded for edit.
+  const [activeFiledId, setActiveFiledId] = useState<string | null>(null)
+  // Per-filed-item rename draft.
+  const [filedRenameDrafts, setFiledRenameDrafts] = useState<Record<string, string>>({})
+  // Per-filed-item refile folder choice.
+  const [filedRefileChoice, setFiledRefileChoice] = useState<Record<string, string>>({})
 
-  const { data, refetch } = useQuery<TriageResponse>({
+  const { data } = useQuery<TriageResponse>({
     queryKey: ['triage'],
     queryFn: () => fetch('/api/triage').then((r) => r.json()),
     refetchInterval: 10_000,
@@ -144,6 +193,23 @@ export function TriageView() {
   const failed = data?.failed ?? []
   const folderById = data?.folderById ?? {}
   const folders = data?.folders ?? []
+
+  // Filed + Trash data. Fetched only when one of those tabs is active.
+  const filedQuery = useQuery<FiledResponse>({
+    queryKey: ['filed-items', tab],
+    queryFn: () =>
+      fetch(`/api/items/filed?limit=100${tab === 'trash' ? '&trash=1' : ''}`).then((r) => r.json()),
+    enabled: tab === 'filed' || tab === 'trash',
+    refetchInterval: tab === 'filed' || tab === 'trash' ? 15_000 : false,
+  })
+  const filedItems = filedQuery.data?.items ?? []
+
+  // Item detail for the currently expanded filed/trashed card (decisions, full text).
+  const detailQuery = useQuery<{ item: FiledItemDetail }>({
+    queryKey: ['item-detail', activeFiledId],
+    queryFn: () => fetch(`/api/items/${activeFiledId}`).then((r) => r.json()),
+    enabled: !!activeFiledId,
+  })
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -248,6 +314,71 @@ export function TriageView() {
     onSuccess: () => { showToast('deleted'); queryClient.invalidateQueries({ queryKey: ['triage'] }) },
   })
 
+  // ── Filed-tab mutations ─────────────────────────────────────────────
+
+  const invalidateFiled = () => {
+    queryClient.invalidateQueries({ queryKey: ['filed-items'] })
+    if (activeFiledId) {
+      queryClient.invalidateQueries({ queryKey: ['item-detail', activeFiledId] })
+    }
+  }
+
+  async function readErr(r: Response): Promise<string> {
+    try {
+      const j = await r.json()
+      if (j.error === 'filename_collision') {
+        return `name taken by ${j.existingFilename ?? 'another item'}`
+      }
+      return j.error ?? `${r.status}`
+    } catch {
+      return `${r.status}`
+    }
+  }
+
+  const renameFiled = useMutation({
+    mutationFn: async ({ itemId, finalFilename }: { itemId: string; finalFilename: string }) => {
+      const r = await fetch(`/api/items/${itemId}/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ finalFilename }),
+      })
+      if (!r.ok) throw new Error(await readErr(r))
+    },
+    onSuccess: () => { showToast('renamed'); invalidateFiled() },
+    onError: (e) => showToast(`error: ${(e as Error).message.slice(0, 80)}`),
+  })
+
+  const refileFiled = useMutation({
+    mutationFn: async ({ itemId, folderId }: { itemId: string; folderId: string }) => {
+      const r = await fetch(`/api/items/${itemId}/refile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderId }),
+      })
+      if (!r.ok) throw new Error(await readErr(r))
+    },
+    onSuccess: () => { showToast('refiled'); invalidateFiled() },
+    onError: (e) => showToast(`error: ${(e as Error).message.slice(0, 80)}`),
+  })
+
+  const trashFiled = useMutation({
+    mutationFn: async (itemId: string) => {
+      const r = await fetch(`/api/items/${itemId}/trash`, { method: 'POST' })
+      if (!r.ok) throw new Error(await readErr(r))
+    },
+    onSuccess: () => { showToast('trashed'); setActiveFiledId(null); invalidateFiled() },
+    onError: (e) => showToast(`error: ${(e as Error).message.slice(0, 80)}`),
+  })
+
+  const restoreFiled = useMutation({
+    mutationFn: async (itemId: string) => {
+      const r = await fetch(`/api/items/${itemId}/restore`, { method: 'POST' })
+      if (!r.ok) throw new Error(await readErr(r))
+    },
+    onSuccess: () => { showToast('restored'); setActiveFiledId(null); invalidateFiled() },
+    onError: (e) => showToast(`error: ${(e as Error).message.slice(0, 80)}`),
+  })
+
   // Keyboard shortcuts on the pending tab. Distinct from form-input typing:
   //   1-5  select rank N as the destination (no submit)
   //   Enter approve with the current destination + filename
@@ -288,23 +419,37 @@ export function TriageView() {
         <div className="cx-triage-counts">
           <button
             className={tab === 'pending' ? 'cx-action cx-action-primary' : 'cx-action cx-action-ghost'}
-            onClick={() => setTab('pending')}
+            onClick={() => { setTab('pending'); setActiveFiledId(null) }}
           >
             Pending <span className="cx-mono">{pending.length}</span>
           </button>
           <button
             className={tab === 'failed' ? 'cx-action cx-action-primary' : 'cx-action cx-action-ghost'}
-            onClick={() => setTab('failed')}
+            onClick={() => { setTab('failed'); setActiveFiledId(null) }}
           >
             Failed <span className="cx-mono">{failed.length}</span>
           </button>
+          <button
+            className={tab === 'filed' ? 'cx-action cx-action-primary' : 'cx-action cx-action-ghost'}
+            onClick={() => { setTab('filed'); setActiveFiledId(null) }}
+          >
+            Filed <span className="cx-mono">{tab === 'filed' ? filedItems.length : ''}</span>
+          </button>
+          <button
+            className={tab === 'trash' ? 'cx-action cx-action-primary' : 'cx-action cx-action-ghost'}
+            onClick={() => { setTab('trash'); setActiveFiledId(null) }}
+          >
+            Trash <span className="cx-mono">{tab === 'trash' ? filedItems.length : ''}</span>
+          </button>
         </div>
-        <div className="cx-legend">
-          <span><Kbd>1-5</Kbd> select rank</span>
-          <span><Kbd>↵</Kbd> approve</span>
-          <span><Kbd>N</Kbd> new folder</span>
-          <span><Kbd>R</Kbd> reject</span>
-        </div>
+        {tab === 'pending' && (
+          <div className="cx-legend">
+            <span><Kbd>1-5</Kbd> select rank</span>
+            <span><Kbd>↵</Kbd> approve</span>
+            <span><Kbd>N</Kbd> new folder</span>
+            <span><Kbd>R</Kbd> reject</span>
+          </div>
+        )}
       </div>
 
       {tab === 'pending' && pending.length === 0 && (
@@ -614,6 +759,258 @@ export function TriageView() {
         </ul>
       )}
 
+      {(tab === 'filed' || tab === 'trash') && filedQuery.isLoading && (
+        <div className="cx-empty">
+          <div className="cx-empty-title">Loading…</div>
+        </div>
+      )}
+
+      {(tab === 'filed' || tab === 'trash') && !filedQuery.isLoading && filedItems.length === 0 && (
+        <div className="cx-empty">
+          <div className="cx-empty-title">
+            {tab === 'filed' ? 'No filed items yet.' : 'Trash is empty.'}
+          </div>
+          <div>
+            {tab === 'filed'
+              ? <>Approve items from <span className="cx-mono">Pending</span> to see them here.</>
+              : <>Soft-deleted items show up here. <span className="cx-mono">Restore</span> bounces them back.</>
+            }
+          </div>
+        </div>
+      )}
+
+      {(tab === 'filed' || tab === 'trash') && filedItems.length > 0 && (
+        <ol className="cx-qlist">
+          {filedItems.map((it, i) => {
+            const isActive = activeFiledId === it.id
+            const name = it.finalFilename ?? it.suggestedFilename ?? pathBasename(it.sourcePath)
+            const folderPath = it.folder?.path ?? '(unfiled)'
+            const when = it.classifiedAt ? new Date(it.classifiedAt) : new Date(it.capturedAt)
+            const detail = isActive && detailQuery.data ? detailQuery.data.item : null
+
+            const renameDraft = filedRenameDrafts[it.id] ?? name
+            const renameSan = sanitizeFilenameDraft(renameDraft)
+            const refileTarget = filedRefileChoice[it.id] ?? null
+
+            return (
+              <li key={it.id} className={'cx-card ' + (isActive ? 'is-active' : 'is-collapsed')}>
+                <div className="cx-card-rail">
+                  <div className="cx-card-rail-n">{String(i + 1).padStart(2, '0')}</div>
+                  <div className="cx-card-rail-of">/ {String(filedItems.length).padStart(2, '0')}</div>
+                  <div className="cx-card-rail-mode">
+                    {typeof it.confidence === 'number' && (
+                      <span className="cx-mode-pill cx-mode-relevance">
+                        {(it.confidence * 100).toFixed(0)}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="cx-card-main">
+                  <button
+                    className="cx-card-head"
+                    onClick={() => {
+                      setActiveFiledId(isActive ? null : it.id)
+                      if (!isActive) {
+                        setFiledRenameDrafts((p) => ({ ...p, [it.id]: name }))
+                        setFiledRefileChoice((p) => ({ ...p, [it.id]: it.folderId ?? '' }))
+                      }
+                    }}
+                  >
+                    <div className="cx-card-meta">
+                      <span className="cx-mono">{folderPath}</span>
+                      <span className="cx-meta-sep">·</span>
+                      <span className="cx-mono">{when.toLocaleString()}</span>
+                      {tab === 'trash' && (
+                        <>
+                          <span className="cx-meta-sep">·</span>
+                          <span className="cx-mono" style={{ color: 'var(--cx-bad)' }}>trashed</span>
+                        </>
+                      )}
+                    </div>
+                    <h2 className="cx-card-title">{name}</h2>
+                    <div className="cx-card-sub">
+                      <span className="cx-mono">{it.sourcePath}</span>
+                      {it.mimeType && (
+                        <>
+                          <span className="cx-meta-sep">·</span>
+                          <span className="cx-mono cx-muted">{it.mimeType}</span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+
+                  {isActive && tab === 'filed' && (
+                    <div className="cx-axes" style={{ marginTop: 18 }}>
+                      <div className="cx-axis">
+                        <div className="cx-axis-head">
+                          <span className="cx-axis-name">Filename on disk</span>
+                          {!renameSan.valid && (
+                            <span className="cx-axis-status" style={{ color: '#c33' }}>
+                              {renameSan.reason}
+                            </span>
+                          )}
+                        </div>
+                        <div className="cx-axis-body">
+                          <div className="cx-filename-row">
+                            <input
+                              className="cx-ask-input"
+                              type="text"
+                              value={renameDraft}
+                              onChange={(e) => setFiledRenameDrafts((p) => ({ ...p, [it.id]: e.target.value }))}
+                              spellCheck={false}
+                            />
+                            <span className="cx-mono cx-muted">
+                              {(it.sourcePath.match(/\.[^./]+$/)?.[0] ?? '').toLowerCase() || '(no ext)'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="cx-axis">
+                        <div className="cx-axis-head">
+                          <span className="cx-axis-name">Folder</span>
+                        </div>
+                        <div className="cx-axis-body">
+                          <FolderCombobox
+                            folders={folders}
+                            value={refileTarget}
+                            onChange={(folderId) =>
+                              setFiledRefileChoice((p) => ({ ...p, [it.id]: folderId ?? '' }))
+                            }
+                            placeholder="Type to filter folders"
+                          />
+                        </div>
+                      </div>
+
+                      {detail && (
+                        <>
+                          {detail.extractedText && (
+                            <div className="cx-axis">
+                              <div className="cx-axis-head">
+                                <span className="cx-axis-name">Extracted text</span>
+                                <span className="cx-mono cx-muted" style={{ fontSize: 11 }}>
+                                  {detail.extractedText.length.toLocaleString()} chars
+                                </span>
+                              </div>
+                              <div className="cx-axis-body">
+                                <pre className="cx-card-preview">
+                                  {detail.extractedText.slice(0, 600)}
+                                  {detail.extractedText.length > 600 && '…'}
+                                </pre>
+                              </div>
+                            </div>
+                          )}
+                          {detail.decisions.length > 0 && (
+                            <div className="cx-axis">
+                              <div className="cx-axis-head">
+                                <span className="cx-axis-name">History</span>
+                              </div>
+                              <div className="cx-axis-body">
+                                {detail.decisions.map((d) => (
+                                  <div key={d.id} className="cx-card-sub" style={{ gap: 10 }}>
+                                    <span className="cx-mono cx-muted">{new Date(d.createdAt).toLocaleString()}</span>
+                                    <span className="cx-mono">{formatDecision(d)}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      <div className="cx-card-actions">
+                        <button
+                          className="cx-action cx-action-primary"
+                          disabled={!renameSan.valid || renameFiled.isPending || refileFiled.isPending}
+                          onClick={() => {
+                            const renameChanged = renameSan.value !== name
+                            const refileChanged = refileTarget && refileTarget !== it.folderId
+                            if (renameChanged && !refileChanged) {
+                              renameFiled.mutate({ itemId: it.id, finalFilename: renameSan.value })
+                            } else if (refileChanged && refileTarget) {
+                              refileFiled.mutate({ itemId: it.id, folderId: refileTarget })
+                            } else if (renameChanged && refileChanged && refileTarget) {
+                              // Refile carries optional finalFilename; do it in one call.
+                              fetch(`/api/items/${it.id}/refile`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ folderId: refileTarget, finalFilename: renameSan.value }),
+                              }).then(async (r) => {
+                                if (!r.ok) {
+                                  showToast(`error: ${(await readErr(r)).slice(0, 80)}`)
+                                } else {
+                                  showToast('refiled + renamed')
+                                  invalidateFiled()
+                                }
+                              })
+                            } else {
+                              showToast('nothing changed')
+                            }
+                          }}
+                        >
+                          Save
+                        </button>
+                        <button
+                          className="cx-action cx-action-ghost"
+                          onClick={() => trashFiled.mutate(it.id)}
+                          disabled={trashFiled.isPending}
+                          style={{ color: 'var(--cx-bad)' }}
+                        >
+                          Trash
+                        </button>
+                        <button
+                          className="cx-action cx-action-ghost"
+                          onClick={() => setActiveFiledId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isActive && tab === 'trash' && (
+                    <div className="cx-axes" style={{ marginTop: 18 }}>
+                      <div className="cx-card-sub">
+                        Soft-deleted. Restoring moves the file back to <span className="cx-mono">{folderPath}</span>.
+                      </div>
+                      {detail && detail.extractedText && (
+                        <div className="cx-axis">
+                          <div className="cx-axis-head">
+                            <span className="cx-axis-name">Extracted text</span>
+                          </div>
+                          <div className="cx-axis-body">
+                            <pre className="cx-card-preview">
+                              {detail.extractedText.slice(0, 600)}
+                              {detail.extractedText.length > 600 && '…'}
+                            </pre>
+                          </div>
+                        </div>
+                      )}
+                      <div className="cx-card-actions">
+                        <button
+                          className="cx-action cx-action-primary"
+                          onClick={() => restoreFiled.mutate(it.id)}
+                          disabled={restoreFiled.isPending}
+                        >
+                          Restore
+                        </button>
+                        <button
+                          className="cx-action cx-action-ghost"
+                          onClick={() => setActiveFiledId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+
       {toast && (
         <div className="cx-toast">
           <span className="cx-toast-tag">{toast}</span>
@@ -621,4 +1018,19 @@ export function TriageView() {
       )}
     </div>
   )
+}
+
+function formatDecision(d: Decision): string {
+  switch (d.action) {
+    case 'approve': return `approved → ${d.toFolder?.path ?? '(unknown)'}`
+    case 'move': return `moved ${d.fromFolder?.path ?? '?'} → ${d.toFolder?.path ?? '?'}`
+    case 'rename': return `renamed`
+    case 'create_folder': return `created ${d.folderCreated?.path ?? '?'}`
+    case 'reject': return 'rejected'
+    case 'retry': return 'retry'
+    case 'readd': return 're-added'
+    case 'delete_record': return `trashed from ${d.fromFolder?.path ?? '?'}`
+    case 'restore': return `restored → ${d.toFolder?.path ?? '?'}`
+    default: return d.action
+  }
 }

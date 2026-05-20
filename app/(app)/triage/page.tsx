@@ -1,7 +1,17 @@
 import Link from 'next/link'
 import { TriageView } from '@/components/triage/TriageView'
 
-export default function TriagePage() {
+type Tab = 'pending' | 'failed' | 'filed' | 'trash'
+const TABS: ReadonlySet<Tab> = new Set(['pending', 'failed', 'filed', 'trash'])
+
+export default async function TriagePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>
+}) {
+  const sp = await searchParams
+  const initial: Tab = sp.tab && TABS.has(sp.tab as Tab) ? (sp.tab as Tab) : 'pending'
+
   return (
     <div>
       <header className="cx-topbar">
@@ -13,7 +23,7 @@ export default function TriagePage() {
           <Link className="cx-action cx-action-ghost" href="/ask">Ask →</Link>
         </div>
       </header>
-      <TriageView />
+      <TriageView initialTab={initial} />
     </div>
   )
 }
