@@ -17,7 +17,7 @@ Design docs live at `~/.gstack/projects/fonnit-cortex/` — `dfonnegrag-main-des
 ## Constraints
 
 - **Storage:** Neon Postgres only — no SQLite, no in-memory stores.
-- **Migrations:** Prisma 7 through Vercel build, never locally.
+- **Migrations:** Prisma 7 through Vercel build, never locally. The schema sync runs via `npm run vercel-build` (Vercel auto-picks this over `build` when both exist). Local `npm run build` is JUST `next build` — no `prisma db push`. To verify TypeScript locally use `npx tsc --noEmit` or `npx next build`; to verify schema sync, push to main and let Vercel apply.
 - **Auth:** Clerk with MFA for browser routes; Clerk Machine Tokens (per-machine `ak_` secret + per-request `mt_` token via `clerkClient.m2m.createToken`/`verify`) for the Mac worker. Worker mints; backend verifies with its own machine secret.
 - **Worker boundary:** the Mac worker uses the HTTP API only. It does NOT have `DATABASE_URL`. All DB access goes through backend routes.
 - **Move target:** `~/Documents/CortexArchive/<folder.path>/<finalFilename>.<ext>`. iCloud-synced via the macOS "Desktop & Documents Folders" toggle; backup is automatic.
