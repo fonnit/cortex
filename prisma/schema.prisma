@@ -31,7 +31,9 @@ enum DecisionAction {
   create_folder
   retry
   readd
-  delete_record
+  delete_record  // soft-delete a filed item (deletedAt = now); /trash route
+  rename         // in-place filename change, same folder; /rename route
+  restore        // undo soft-delete (deletedAt = null); /restore route
 }
 
 enum ExtractionKind {
@@ -105,6 +107,12 @@ model Item {
   folderId           String?
   folder             Folder?         @relation("ItemFinalFolder", fields: [folderId], references: [id], onDelete: SetNull)
   finalPath          String?
+
+  // Soft delete (post-triage management). NULL = not deleted. When set, the worker
+  // routes the file to ~/Documents/CortexArchive/_trash/<id>-<finalFilename>.<ext>
+  // and /ask + getSampleFilenames filter it out. folderId is preserved as the
+  // breadcrumb for restore.
+  deletedAt          DateTime?
 
   // Embedding state (independent of classify/move lifecycle — needs its own lease/attempts)
   chunkedAt          DateTime?       // NULL = not yet chunked + embedded
