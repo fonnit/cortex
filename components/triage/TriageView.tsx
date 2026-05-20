@@ -51,6 +51,8 @@ type TriageResponse = {
   failed: FailedItem[]
   folders: FolderRow[]
   folderById: Record<string, FolderRow>
+  filedCount: number
+  trashCount: number
 }
 
 type FiledItem = {
@@ -193,6 +195,8 @@ export function TriageView({ initialTab = 'pending' }: { initialTab?: Tab } = {}
   const failed = data?.failed ?? []
   const folderById = data?.folderById ?? {}
   const folders = data?.folders ?? []
+  const filedCount = data?.filedCount ?? 0
+  const trashCount = data?.trashCount ?? 0
 
   // Filed + Trash data. Fetched only when one of those tabs is active.
   const filedQuery = useQuery<FiledResponse>({
@@ -433,13 +437,13 @@ export function TriageView({ initialTab = 'pending' }: { initialTab?: Tab } = {}
             className={tab === 'filed' ? 'cx-action cx-action-primary' : 'cx-action cx-action-ghost'}
             onClick={() => { setTab('filed'); setActiveFiledId(null) }}
           >
-            Filed <span className="cx-mono">{tab === 'filed' ? filedItems.length : ''}</span>
+            Filed <span className="cx-mono">{filedCount}</span>
           </button>
           <button
             className={tab === 'trash' ? 'cx-action cx-action-primary' : 'cx-action cx-action-ghost'}
             onClick={() => { setTab('trash'); setActiveFiledId(null) }}
           >
-            Trash <span className="cx-mono">{tab === 'trash' ? filedItems.length : ''}</span>
+            Trash <span className="cx-mono">{trashCount}</span>
           </button>
         </div>
         {tab === 'pending' && (
@@ -883,40 +887,20 @@ export function TriageView({ initialTab = 'pending' }: { initialTab?: Tab } = {}
                         </div>
                       </div>
 
-                      {detail && (
-                        <>
-                          {detail.extractedText && (
-                            <div className="cx-axis">
-                              <div className="cx-axis-head">
-                                <span className="cx-axis-name">Extracted text</span>
-                                <span className="cx-mono cx-muted" style={{ fontSize: 11 }}>
-                                  {detail.extractedText.length.toLocaleString()} chars
-                                </span>
+                      {detail && detail.decisions.length > 0 && (
+                        <div className="cx-axis">
+                          <div className="cx-axis-head">
+                            <span className="cx-axis-name">History</span>
+                          </div>
+                          <div className="cx-axis-body">
+                            {detail.decisions.map((d) => (
+                              <div key={d.id} className="cx-card-sub" style={{ gap: 10 }}>
+                                <span className="cx-mono cx-muted">{new Date(d.createdAt).toLocaleString()}</span>
+                                <span className="cx-mono">{formatDecision(d)}</span>
                               </div>
-                              <div className="cx-axis-body">
-                                <pre className="cx-card-preview">
-                                  {detail.extractedText.slice(0, 600)}
-                                  {detail.extractedText.length > 600 && '…'}
-                                </pre>
-                              </div>
-                            </div>
-                          )}
-                          {detail.decisions.length > 0 && (
-                            <div className="cx-axis">
-                              <div className="cx-axis-head">
-                                <span className="cx-axis-name">History</span>
-                              </div>
-                              <div className="cx-axis-body">
-                                {detail.decisions.map((d) => (
-                                  <div key={d.id} className="cx-card-sub" style={{ gap: 10 }}>
-                                    <span className="cx-mono cx-muted">{new Date(d.createdAt).toLocaleString()}</span>
-                                    <span className="cx-mono">{formatDecision(d)}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </>
+                            ))}
+                          </div>
+                        </div>
                       )}
 
                       <div className="cx-card-actions">
@@ -974,16 +958,18 @@ export function TriageView({ initialTab = 'pending' }: { initialTab?: Tab } = {}
                       <div className="cx-card-sub">
                         Soft-deleted. Restoring moves the file back to <span className="cx-mono">{folderPath}</span>.
                       </div>
-                      {detail && detail.extractedText && (
+                      {detail && detail.decisions.length > 0 && (
                         <div className="cx-axis">
                           <div className="cx-axis-head">
-                            <span className="cx-axis-name">Extracted text</span>
+                            <span className="cx-axis-name">History</span>
                           </div>
                           <div className="cx-axis-body">
-                            <pre className="cx-card-preview">
-                              {detail.extractedText.slice(0, 600)}
-                              {detail.extractedText.length > 600 && '…'}
-                            </pre>
+                            {detail.decisions.map((d) => (
+                              <div key={d.id} className="cx-card-sub" style={{ gap: 10 }}>
+                                <span className="cx-mono cx-muted">{new Date(d.createdAt).toLocaleString()}</span>
+                                <span className="cx-mono">{formatDecision(d)}</span>
+                              </div>
+                            ))}
                           </div>
                         </div>
                       )}

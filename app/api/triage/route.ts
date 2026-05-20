@@ -19,7 +19,7 @@ export async function GET() {
   try {
     await requireAuth(['user'])
 
-    const [pending, failed, allFolders] = await Promise.all([
+    const [pending, failed, allFolders, filedCount, trashCount] = await Promise.all([
       prisma.item.findMany({
         where: { status: 'pending_review' },
         orderBy: { capturedAt: 'asc' },
@@ -54,10 +54,23 @@ export async function GET() {
         orderBy: { path: 'asc' },
         select: { id: true, name: true, path: true, parentId: true, isSeed: true },
       }),
+      // Tab-strip counts. Filed = filed + not trashed; Trash = filed + trashed.
+      // Counted server-side so the tabs render the number on every page load
+      // without forcing the Filed/Trash items query to run when the tab is
+      // inactive.
+      prisma.item.count({ where: { status: 'filed', deletedAt: null } }),
+      prisma.item.count({ where: { status: 'filed', deletedAt: { not: null } } }),
     ])
 
     const folderById = Object.fromEntries(allFolders.map((f) => [f.id, f]))
-    return NextResponse.json({ pending, failed, folders: allFolders, folderById })
+    return NextResponse.json({
+      pending,
+      failed,
+      folders: allFolders,
+      folderById,
+      filedCount,
+      trashCount,
+    })
   } catch (e) {
     if (isHttpError(e)) return NextResponse.json({ error: e.message }, { status: e.status })
     console.error('[GET /api/triage]', e)
