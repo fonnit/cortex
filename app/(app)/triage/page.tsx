@@ -15,12 +15,14 @@ export default async function TriagePage({
   return (
     <div>
       <header className="cx-topbar">
-        <div>
-          <div className="cx-topbar-eyebrow">Cortex / Triage</div>
-          <div className="cx-topbar-sub">One card at a time. Press 1-5 to approve a proposal.</div>
-        </div>
-        <div className="cx-topbar-right">
-          <Link className="cx-action cx-action-ghost" href="/ask">Ask →</Link>
+        <div className="cx-topbar-inner">
+          <div>
+            <div className="cx-topbar-eyebrow">Cortex / Triage</div>
+            <div className="cx-topbar-sub">One card at a time. Press 1-5 to approve a proposal.</div>
+          </div>
+          <div className="cx-topbar-right">
+            <Link className="cx-action cx-action-ghost" href="/ask">Ask →</Link>
+          </div>
         </div>
       </header>
       <TriageView initialTab={initial} />

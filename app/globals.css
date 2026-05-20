@@ -142,11 +142,22 @@ kbd.cx-kbd {
 .cx-foot-row b { font-weight: 500; color: var(--cx-ink-60); }
 
 /* ── Topbar + metrics ─────────────────────────────────────── */
+/* Topbar background + border-bottom extend edge-to-edge. Inner content is
+   wrapped in .cx-topbar-inner so it aligns with the body content's
+   1100px max-width on wide viewports. Each page renders:
+     <header class="cx-topbar">
+       <div class="cx-topbar-inner">…</div>
+     </header>
+*/
 .cx-topbar {
-  grid-column: 1; grid-row: 1;
-  display: flex; align-items: flex-end; justify-content: space-between;
-  padding: 22px var(--cx-pad) 16px;
   border-bottom: 1px solid var(--cx-rule);
+}
+.cx-topbar-inner {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px 16px;
+  padding: 22px var(--cx-pad) 16px;
+  max-width: 1100px;
+  margin: 0 auto;
 }
 .cx-topbar-eyebrow {
   font-family: var(--cx-ff-mono); font-size: 11px; letter-spacing: 0.05em;
@@ -159,7 +170,14 @@ kbd.cx-kbd {
   line-height: 1.1; margin: 0;
 }
 .cx-topbar-sub { color: var(--cx-ink-60); font-size: 13.5px; }
-.cx-topbar-right { display: flex; gap: 10px; align-items: center; }
+.cx-topbar-right {
+  display: flex; gap: 10px; align-items: center;
+  flex-shrink: 0;
+}
+.cx-topbar-right a,
+.cx-topbar-right button {
+  white-space: nowrap;
+}
 
 .cx-strip {
   grid-column: 1; grid-row: 2;
@@ -304,11 +322,26 @@ kbd.cx-kbd {
 .cx-card-sub {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   color: var(--cx-ink-60); font-size: 13px;
+  min-width: 0;
 }
 .cx-card.is-collapsed .cx-card-sub {
   font-size: 12px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   flex-wrap: nowrap;
+  overflow: hidden;
+}
+/* For collapsed-card subs, only the FIRST mono span (the long path) gets to
+   shrink + ellipsis. Trailing metadata (mime type, size) stays at intrinsic
+   width so the path is what gets clipped first. */
+.cx-card.is-collapsed .cx-card-sub > .cx-mono:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cx-card.is-collapsed .cx-card-sub > :not(:first-child) {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .cx-expanded { display: flex; flex-direction: column; gap: 20px; }
