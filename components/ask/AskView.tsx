@@ -2,11 +2,16 @@
 
 // /ask — natural-language Q&A over the filed archive.
 // Single textbox, blocking POST to /api/ask, answer card + citation pills.
+// Citation pills are clickable: open the shared ItemDetailModal so the user
+// can rename / refile / trash a misfiled item without leaving /ask.
 
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
+import { ItemDetailModal, type CitationContext } from '@/components/manage/ItemDetailModal'
 
 type Citation = {
+  chunkId: string
+  ord: number
   itemId: string
   status: string
   finalPath: string | null
@@ -35,7 +40,7 @@ async function askApi(question: string): Promise<AskResponse> {
 export function AskView() {
   const [draft, setDraft] = useState('')
   const [lastQuestion, setLastQuestion] = useState<string | null>(null)
-  const [expandedCitation, setExpandedCitation] = useState<string | null>(null)
+  const [openItem, setOpenItem] = useState<{ itemId: string; citation: CitationContext } | null>(null)
 
   const ask = useMutation({
     mutationFn: askApi,
@@ -45,7 +50,7 @@ export function AskView() {
     const q = draft.trim()
     if (!q || ask.isPending) return
     setLastQuestion(q)
-    setExpandedCitation(null)
+    setOpenItem(null)
     ask.mutate(q)
   }
 
@@ -108,22 +113,24 @@ export function AskView() {
               <ul className="cx-citation-list">
                 {ask.data.citations.map((c, idx) => {
                   const key = `${c.itemId}-${idx}`
-                  const open = expandedCitation === key
                   const label = c.finalFilename ?? '(unnamed)'
-                  const location = c.finalPath ?? c.folderPath ?? '(unfiled)'
+                  const location = c.folderPath ?? '(unfiled)'
                   return (
                     <li key={key} className="cx-citation">
                       <button
-                        className={'cx-citation-pill' + (open ? ' is-open' : '')}
-                        onClick={() => setExpandedCitation(open ? null : key)}
+                        className="cx-citation-pill"
+                        onClick={() =>
+                          setOpenItem({
+                            itemId: c.itemId,
+                            citation: { chunkId: c.chunkId, ord: c.ord, snippet: c.snippet },
+                          })
+                        }
+                        title="Click to view full item and edit"
                       >
                         <span className="cx-mono">{label}</span>
                         <span className="cx-mono cx-muted">{location}</span>
                         <span className="cx-mono cx-muted">d={c.distance.toFixed(3)}</span>
                       </button>
-                      {open && (
-                        <pre className="cx-citation-snippet">{c.snippet}</pre>
-                      )}
                     </li>
                   )
                 })}
@@ -144,6 +151,14 @@ export function AskView() {
           <div className="cx-empty-title">Ask anything about your filed documents.</div>
           <div>Try <span className="cx-mono">what&apos;s my passport number?</span> or <span className="cx-mono">when does my residence permit expire?</span></div>
         </div>
+      )}
+
+      {openItem && (
+        <ItemDetailModal
+          itemId={openItem.itemId}
+          citationContext={openItem.citation}
+          onClose={() => setOpenItem(null)}
+        />
       )}
     </div>
   )
