@@ -31,10 +31,19 @@ async function tryMachineAuth(): Promise<Identity | null> {
   const token = authHeader.slice('Bearer '.length).trim()
   // Reject opaque mt_ tokens here (the worker mints JWTs now). JWT format
   // is three base64url segments separated by dots.
-  if (!token.includes('.')) return null
+  if (!token.includes('.')) {
+    console.error('[auth] rejecting non-JWT token', {
+      tokenPrefix: token.slice(0, 6),
+      startsWithMt: token.startsWith('mt_'),
+    })
+    return null
+  }
 
   const secretKey = process.env.CLERK_MACHINE_SECRET_KEY
-  if (!secretKey) return null
+  if (!secretKey) {
+    console.error('[auth] CLERK_MACHINE_SECRET_KEY not set on backend')
+    return null
+  }
   const jwtKey = process.env.CLERK_JWT_KEY
 
   try {
@@ -44,13 +53,32 @@ async function tryMachineAuth(): Promise<Identity | null> {
     })
     // M2M JWT subject is "mch_..." (the machine id). jti is the token id.
     const p = claims as { sub?: string; jti?: string }
-    if (!p.sub) return null
+    if (!p.sub) {
+      console.error('[auth] verifyToken returned no sub claim', { claims })
+      return null
+    }
     return {
       kind: 'machine',
       machineId: p.sub,
       tokenId: p.jti ?? 'unknown',
     }
-  } catch {
+  } catch (e) {
+    // Temporary diagnostic logging — remove once 401 loop is resolved.
+    // Logs token prefix (safe, ~12 chars) and the verification error so we
+    // can tell apart: still-cached mt_ tokens, JWKS fetch failure, signature
+    // mismatch, issuer mismatch, expired token, etc.
+    const tokenPrefix = token.slice(0, 12)
+    const tokenKind = token.startsWith('mt_') ? 'opaque' : token.includes('.') ? 'jwt' : 'unknown'
+    const err = e as { name?: string; message?: string; reason?: string; status?: number }
+    console.error('[auth] verifyToken failed', {
+      tokenKind,
+      tokenPrefix,
+      hasJwtKey: !!jwtKey,
+      errName: err?.name,
+      errMessage: err?.message,
+      errReason: err?.reason,
+      errStatus: err?.status,
+    })
     return null
   }
 }
