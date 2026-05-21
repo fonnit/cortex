@@ -2,14 +2,23 @@
 //
 // Worker (Machine A) flow:
 //   1) Has its own machine secret key in CLERK_MACHINE_SECRET_KEY (ak_xxx).
-//   2) Before each request, mints a short-lived M2M token (mt_xxx) via
-//      clerkClient.m2m.createToken() using that secret.
-//   3) Sends Authorization: Bearer mt_xxx to the backend.
+//   2) Mints a short-lived M2M JWT via clerkClient.m2m.createToken() with
+//      tokenFormat:'jwt'. The token is cached for ~1 hour (TOKEN_TTL_SECONDS),
+//      so the actual mint rate is ~24/day regardless of request volume.
+//   3) Sends Authorization: Bearer <jwt> to the backend.
 //
 // Backend (Machine B) has its OWN machine secret key, and verifies the token
-// via clerkClient.m2m.verify() with its own secret. The Clerk dashboard scopes
-// declare Machine A → Machine B (so verification succeeds only for callers
-// explicitly allowed).
+// via clerkClient.m2m.verify() with its own secret. With JWT tokens the
+// verification is local (no Clerk API call) — Clerk's pricing only charges
+// for creation, not verification, so the per-request cost goes to zero.
+// The Clerk dashboard scopes declare Machine A → Machine B (so verification
+// succeeds only for callers explicitly allowed).
+//
+// Trade-off vs opaque mt_ tokens: JWTs are not stored by Clerk and cannot be
+// revoked. If CLERK_MACHINE_SECRET_KEY in agent/.env.daemon leaks, the worst-
+// case attack window is bounded by TOKEN_TTL_SECONDS. Mitigation: rotate the
+// machine secret in the Clerk dashboard — kills future mints; existing tokens
+// age out within the TTL.
 
 import { createClerkClient } from '@clerk/backend'
 
@@ -30,6 +39,7 @@ async function mintM2MToken(): Promise<string> {
   const m2m = await clerk.m2m.createToken({
     secondsUntilExpiration: TOKEN_TTL_SECONDS,
     machineSecretKey: secret,
+    tokenFormat: 'jwt',
   })
 
   // M2MToken shape: { id, subject, scopes, claims, secret, token? } —

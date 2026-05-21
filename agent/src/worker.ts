@@ -22,7 +22,7 @@ import { join, dirname, basename, extname, sep } from 'node:path'
 import { homedir } from 'node:os'
 import * as fsConstantsNS from 'node:fs/promises'
 
-const POLL_MS = 30_000  // 30 seconds between ticks
+const POLL_MS = 1_000  // 5 seconds between ticks
 const STAGES = ['classification', 'move', 'embed'] as const
 
 type Stage = (typeof STAGES)[number]
