@@ -7,12 +7,12 @@
 //      so the actual mint rate is ~24/day regardless of request volume.
 //   3) Sends Authorization: Bearer <jwt> to the backend.
 //
-// Backend (Machine B) has its OWN machine secret key, and verifies the token
-// via clerkClient.m2m.verify() with its own secret. With JWT tokens the
-// verification is local (no Clerk API call) — Clerk's pricing only charges
-// for creation, not verification, so the per-request cost goes to zero.
-// The Clerk dashboard scopes declare Machine A → Machine B (so verification
-// succeeds only for callers explicitly allowed).
+// Backend (Machine B) verifies the JWT via verifyToken() from @clerk/backend,
+// passing its own ak_ secretKey and (when CLERK_JWT_KEY is set) the PEM
+// public key for fully local verification — no Clerk API call. Clerk's
+// pricing only charges for creation, not verification, so the per-request
+// cost goes to zero. The Clerk dashboard scopes declare Machine A → Machine B
+// (so verification succeeds only for callers explicitly allowed).
 //
 // Trade-off vs opaque mt_ tokens: JWTs are not stored by Clerk and cannot be
 // revoked. If CLERK_MACHINE_SECRET_KEY in agent/.env.daemon leaks, the worst-

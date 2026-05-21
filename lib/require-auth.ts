@@ -3,9 +3,17 @@
 //   - machine (worker Clerk M2M token)
 // No User table, no userId resolution — Cortex is single-operator and the
 // Clerk dashboard restricts sign-ups so any authenticated session is the owner.
+//
+// Machine token verification: uses verifyToken (stable public export from
+// @clerk/backend) instead of the old clerkClient.m2m.verify. The worker mints
+// JWT-format M2M tokens; verifyToken decodes and validates the signature.
+// With CLERK_JWT_KEY (PEM from Clerk Dashboard → API Keys → "Show JWT public
+// key") set on the backend env, verification is 100% local — no Clerk API
+// call. Without CLERK_JWT_KEY, the SDK falls back to a JWKS fetch from Clerk
+// (cached per cold-start instance).
 
 import { auth } from '@clerk/nextjs/server'
-import { createClerkClient } from '@clerk/backend'
+import { verifyToken } from '@clerk/backend'
 import { headers as nextHeaders } from 'next/headers'
 import { HttpError } from './http-error'
 
@@ -15,38 +23,32 @@ export type Identity =
 
 export type AllowedKind = 'user' | 'machine'
 
-let _clerk: ReturnType<typeof createClerkClient> | null = null
-function clerkBackend() {
-  if (_clerk) return _clerk
-  const secret = process.env.CLERK_MACHINE_SECRET_KEY
-  if (!secret) {
-    throw new HttpError(
-      500,
-      'CLERK_MACHINE_SECRET_KEY not set on the backend. Add the backend machine\'s ak_ secret to Vercel env.',
-    )
-  }
-  _clerk = createClerkClient({ secretKey: secret })
-  return _clerk
-}
-
 async function tryMachineAuth(): Promise<Identity | null> {
   const h = await nextHeaders()
   const authHeader = h.get('authorization') ?? h.get('Authorization')
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null
 
   const token = authHeader.slice('Bearer '.length).trim()
-  if (!token.startsWith('mt_') && !token.includes('.')) return null
+  // Reject opaque mt_ tokens here (the worker mints JWTs now). JWT format
+  // is three base64url segments separated by dots.
+  if (!token.includes('.')) return null
 
-  const secret = process.env.CLERK_MACHINE_SECRET_KEY
-  if (!secret) return null
+  const secretKey = process.env.CLERK_MACHINE_SECRET_KEY
+  if (!secretKey) return null
+  const jwtKey = process.env.CLERK_JWT_KEY
 
   try {
-    const result = await clerkBackend().m2m.verify({ token, machineSecretKey: secret })
-    const r = result as { id?: string; subject?: string }
+    const claims = await verifyToken(token, {
+      secretKey,
+      ...(jwtKey ? { jwtKey } : {}),
+    })
+    // M2M JWT subject is "mch_..." (the machine id). jti is the token id.
+    const p = claims as { sub?: string; jti?: string }
+    if (!p.sub) return null
     return {
       kind: 'machine',
-      machineId: r.subject ?? 'unknown',
-      tokenId: r.id ?? 'unknown',
+      machineId: p.sub,
+      tokenId: p.jti ?? 'unknown',
     }
   } catch {
     return null
