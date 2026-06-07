@@ -8,8 +8,7 @@
 import { readFile, stat, access } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { dirname, resolve as resolvePath } from 'node:path'
+import { resolve as resolvePath } from 'node:path'
 import { constants as fsConstants } from 'node:fs'
 
 export type ExtractionSource =
@@ -33,9 +32,12 @@ const PDF_TEXT_MIN_CHARS = 50  // below this, treat as scan-only and OCR via Vis
 // vision-ocr is built once via `npm run build:ocr` (swift build).
 // We resolve it relative to this source file so it works under tsx and dist alike.
 function visionOcrBinaryPath(): string {
-  const here = dirname(fileURLToPath(import.meta.url))
+  // The worker always runs via tsx (launchd: `node --import=tsx src/worker.ts`),
+  // which provides __dirname in ESM; ts-jest (CommonJS) provides it natively.
+  // Using __dirname instead of import.meta.url lets this file compile under the
+  // CommonJS test tsconfig (import.meta is illegal there) without an eval hack.
   // src/text-extract.ts → ../macos-bin/.build/release/vision-ocr
-  return resolvePath(here, '..', 'macos-bin', '.build', 'release', 'vision-ocr')
+  return resolvePath(__dirname, '..', 'macos-bin', '.build', 'release', 'vision-ocr')
 }
 
 async function runVisionOcr(filePath: string): Promise<string> {
