@@ -17,7 +17,7 @@ import { classify } from './classify.js'
 import { fetchTaxonomy } from './taxonomy-cache.js'
 import { sha256File } from './hash.js'
 import { chunkText, embed } from './embed.js'
-import { rename, mkdir, stat, access } from 'node:fs/promises'
+import { rename, copyFile, mkdir, stat, access } from 'node:fs/promises'
 import { join, dirname, basename, extname, sep } from 'node:path'
 import { homedir } from 'node:os'
 import * as fsConstantsNS from 'node:fs/promises'
@@ -160,6 +160,9 @@ async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
   // a file is in our archive, we own it and trust ourselves. Without this
   // skip, refile/rename/trash/restore would fail because sourcePath no
   // longer exists after the first move.
+  //
+  // First-time ingest COPIES (sourcePath stays put); repeat moves RENAME
+  // within the archive. See the copy/rename branch near the bottom.
   const fromPath = item.finalPath ?? item.sourcePath
   const isFirstTimeMove = item.finalPath === null
 
@@ -279,9 +282,20 @@ async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
   }
 
   try {
-    await rename(fromPath, finalPath)
+    if (isFirstTimeMove) {
+      // COPY (not move) on first ingest: leave the original in place at
+      // sourcePath. The user wants source files to persist ("sometimes I
+      // need them"); directory ingest must not gut nested source trees.
+      // Re-ingest is prevented by the cortex-add watermark + the Item.sha256
+      // unique constraint, NOT by the file disappearing. Repeat moves below
+      // stay as rename — they shuffle a file we already own inside the archive.
+      await copyFile(fromPath, finalPath)
+    } else {
+      await rename(fromPath, finalPath)
+    }
   } catch (e) {
-    const reason = (e as NodeJS.ErrnoException).code || 'rename failed'
+    const reason =
+      (e as NodeJS.ErrnoException).code || (isFirstTimeMove ? 'copy failed' : 'rename failed')
     await apiFetch(`/api/items/${item.id}/move-failed`, {
       method: 'POST',
       json: { reason, kind: 'move_failed' },
@@ -312,7 +326,7 @@ async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
     return 'error'  // sweep will retry — mv is now idempotent above
   }
 
-  console.log(`[move] ${item.id} → filed at ${finalPath}`)
+  console.log(`[move] ${item.id} → filed at ${finalPath} (${isFirstTimeMove ? 'copied' : 'moved'})`)
   return 'worked'
 }
 
