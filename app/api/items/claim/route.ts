@@ -20,6 +20,14 @@ export const runtime = 'nodejs'
 
 const Body = z.object({ stage: z.enum(['classification', 'move', 'embed']) })
 
+// Backpressure: cap how many items sit in pending_review (awaiting the user's
+// confirmation in /triage). While the review queue is at/above this, the
+// classification stage stops claiming — new items stay in pending_classification
+// until the user confirms some, which drops the count and frees a slot. Keeps
+// the LLM from processing the whole backlog (e.g. 1500 items) in one go. Only
+// gates classification; move + embed keep flowing (they don't grow the queue).
+const MAX_PENDING_REVIEW = Number(process.env.CORTEX_MAX_PENDING_REVIEW ?? 10)
+
 const PENDING: Record<'classification' | 'move', 'pending_classification' | 'approved_pending_move'> = {
   classification: 'pending_classification',
   move: 'approved_pending_move',
@@ -33,6 +41,16 @@ const FAILURE: Record<'classification' | 'move', 'classification_failed' | 'move
 async function claimClassifyOrMove(stage: 'classification' | 'move') {
   const pending = PENDING[stage]
   const failure = FAILURE[stage]
+
+  // Review-queue backpressure (classification only). If pending_review is full,
+  // don't pull another item into the LLM — leave it in pending_classification
+  // for a later tick once the user has confirmed some and freed a slot.
+  if (stage === 'classification') {
+    const counted = await prisma.$queryRaw<Array<{ count: number }>>`
+      SELECT count(*)::int AS count FROM "Item" WHERE status = 'pending_review'::"ItemStatus"
+    `
+    if ((counted[0]?.count ?? 0) >= MAX_PENDING_REVIEW) return null
+  }
 
   // Sweep stale leases (older than 5 min, attempts < 3)
   await prisma.$executeRaw`
