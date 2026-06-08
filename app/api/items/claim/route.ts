@@ -26,7 +26,21 @@ const Body = z.object({ stage: z.enum(['classification', 'move', 'embed']) })
 // until the user confirms some, which drops the count and frees a slot. Keeps
 // the LLM from processing the whole backlog (e.g. 1500 items) in one go. Only
 // gates classification; move + embed keep flowing (they don't grow the queue).
-const MAX_PENDING_REVIEW = Number(process.env.CORTEX_MAX_PENDING_REVIEW ?? 10)
+//
+// Validate the env override: a bad value must not silently break the gate.
+// `Number('abc')` is NaN (gate disabled); 0 or negative would deadlock
+// classification forever. Fall back to 10 on anything not a positive integer.
+function resolveMaxPendingReview(): number {
+  const raw = process.env.CORTEX_MAX_PENDING_REVIEW
+  if (raw === undefined || raw === '') return 10
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 1) {
+    console.warn(`[claim] invalid CORTEX_MAX_PENDING_REVIEW=${JSON.stringify(raw)}; using 10`)
+    return 10
+  }
+  return n
+}
+const MAX_PENDING_REVIEW = resolveMaxPendingReview()
 
 const PENDING: Record<'classification' | 'move', 'pending_classification' | 'approved_pending_move'> = {
   classification: 'pending_classification',

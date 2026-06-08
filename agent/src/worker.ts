@@ -295,6 +295,11 @@ async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
     // brick the item. The hash verify catches a silently-corrupted copy (bad
     // disk / iCloud race) before we file it as authoritative.
     const tmpPath = `${finalPath}.${item.id}.tmp`
+    // Clear any stale/planted temp first: removes a leftover partial from a prior
+    // crash AND neutralizes a pre-created symlink at this predictable path
+    // (copyFile would otherwise follow the link and write through it). rm removes
+    // the link itself, not its target, so the next copyFile writes a fresh file.
+    await rm(tmpPath, { force: true })
     try {
       await copyFile(fromPath, tmpPath)
     } catch (e) {
