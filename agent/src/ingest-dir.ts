@@ -55,7 +55,17 @@ export async function* walkDir(root: string, opts: WalkOptions): AsyncGenerator<
       continue
     }
 
-    const stats = await stat(full)
+    let stats: Stats
+    try {
+      stats = await stat(full)
+    } catch (e) {
+      // File vanished between readdir and stat (e.g. a browser temp file in
+      // ~/Downloads removed mid-walk). It's gone — nothing to ingest. Skip it
+      // and keep walking; one transient deletion must not abort the whole run.
+      // Non-ENOENT stat errors (and all readdir errors) still propagate.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw e
+    }
     if (opts.watermark !== null && arrivalTs(stats) < opts.watermark) {
       yield { path: full, decision: 'skipped-old', stats }
       continue

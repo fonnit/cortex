@@ -235,9 +235,10 @@ export async function run(argv: string[]): Promise<number> {
 }
 
 // Only auto-run when invoked as the CLI entry (tsx src/cortex-add.ts), not when
-// imported by jest. argv[1] is the script path under tsx; under jest it's the
-// jest worker.
-if (process.argv[1] && process.argv[1].includes('cortex-add')) {
+// imported by jest. Match the script basename exactly — a substring check would
+// misfire on any wrapper path or temp dir containing "cortex-add".
+const invokedAs = process.argv[1] ? basename(process.argv[1]) : ''
+if (invokedAs === 'cortex-add.ts' || invokedAs === 'cortex-add.js') {
   run(process.argv)
     .then((code) => {
       if (code !== 0) process.exit(code)

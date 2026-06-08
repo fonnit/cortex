@@ -17,7 +17,7 @@ import { classify } from './classify.js'
 import { fetchTaxonomy } from './taxonomy-cache.js'
 import { sha256File } from './hash.js'
 import { chunkText, embed } from './embed.js'
-import { rename, copyFile, mkdir, stat, access } from 'node:fs/promises'
+import { rename, copyFile, rm, mkdir, stat, access } from 'node:fs/promises'
 import { join, dirname, basename, extname, sep } from 'node:path'
 import { homedir } from 'node:os'
 import * as fsConstantsNS from 'node:fs/promises'
@@ -281,26 +281,61 @@ async function moveItem(item: ClaimedItem): Promise<'worked' | 'error'> {
     return 'worked'
   }
 
-  try {
-    if (isFirstTimeMove) {
-      // COPY (not move) on first ingest: leave the original in place at
-      // sourcePath. The user wants source files to persist ("sometimes I
-      // need them"); directory ingest must not gut nested source trees.
-      // Re-ingest is prevented by the cortex-add watermark + the Item.sha256
-      // unique constraint, NOT by the file disappearing. Repeat moves below
-      // stay as rename — they shuffle a file we already own inside the archive.
-      await copyFile(fromPath, finalPath)
-    } else {
-      await rename(fromPath, finalPath)
+  if (isFirstTimeMove) {
+    // COPY (not move) on first ingest: leave the original in place at sourcePath
+    // (the user wants source files to persist; directory ingest must not gut
+    // nested source trees). Re-ingest is prevented by the cortex-add watermark +
+    // the Item.sha256 unique constraint, NOT by the file disappearing.
+    //
+    // Copy to a temp sibling, verify its hash, then atomically rename into place.
+    // copyFile writes fresh bytes, so unlike the old atomic rename it can leave a
+    // PARTIAL file on a crash / disk-full. Publishing via temp+rename means
+    // finalPath is never a partial: a failed copy leaves only the temp (which the
+    // dest-exists check ignores and the next attempt overwrites), so it can't
+    // brick the item. The hash verify catches a silently-corrupted copy (bad
+    // disk / iCloud race) before we file it as authoritative.
+    const tmpPath = `${finalPath}.${item.id}.tmp`
+    try {
+      await copyFile(fromPath, tmpPath)
+    } catch (e) {
+      await rm(tmpPath, { force: true })
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: (e as NodeJS.ErrnoException).code || 'copy failed', kind: 'move_failed' },
+      })
+      return 'worked'
     }
-  } catch (e) {
-    const reason =
-      (e as NodeJS.ErrnoException).code || (isFirstTimeMove ? 'copy failed' : 'rename failed')
-    await apiFetch(`/api/items/${item.id}/move-failed`, {
-      method: 'POST',
-      json: { reason, kind: 'move_failed' },
-    })
-    return 'worked'
+    const copiedHash = await sha256File(tmpPath).catch(() => null)
+    if (copiedHash !== item.sha256) {
+      await rm(tmpPath, { force: true })
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: 'copy integrity check failed', kind: 'move_failed' },
+      })
+      return 'worked'
+    }
+    try {
+      await rename(tmpPath, finalPath)
+    } catch (e) {
+      await rm(tmpPath, { force: true })
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: (e as NodeJS.ErrnoException).code || 'publish failed', kind: 'move_failed' },
+      })
+      return 'worked'
+    }
+  } else {
+    // Repeat move within the archive (rename/refile/trash/restore): rename is
+    // atomic and the bytes are already ours — no temp/verify needed.
+    try {
+      await rename(fromPath, finalPath)
+    } catch (e) {
+      await apiFetch(`/api/items/${item.id}/move-failed`, {
+        method: 'POST',
+        json: { reason: (e as NodeJS.ErrnoException).code || 'rename failed', kind: 'move_failed' },
+      })
+      return 'worked'
+    }
   }
 
   // POST /moved with 3 retries on 5xx
